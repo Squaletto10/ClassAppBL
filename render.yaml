@@ -1,0 +1,52 @@
+# ClassApp on Render (https://render.com) as a "Blueprint": two free services.
+#  - classapp-server: Python API server (data, files, logins)
+#  - classapp: the installable app (static site, always on)
+# Set secret values (MONGO_URL, ADMIN_CODE, CLOUDINARY_URL) in the Render dashboard, never here.
+services:
+  - type: web
+    name: classapp-server
+    runtime: python
+    plan: free
+    region: frankfurt  # same place as the Atlas database: faster answers, data in the EU
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn server:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.11.9"
+      - key: MONGO_URL
+        sync: false
+      - key: DB_NAME
+        value: classsync
+      - key: JWT_SECRET
+        generateValue: true
+      - key: ADMIN_CODE
+        sync: false
+      - key: MAX_ADMINS
+        value: "2"
+      - key: CLOUDINARY_URL
+        sync: false
+      - key: MAX_UPLOAD_MB
+        value: "10"
+      - key: MAX_VIDEO_MB
+        value: "50"
+
+  - type: web
+    name: classapp
+    runtime: static
+    rootDir: frontend
+    buildCommand: npm ci --legacy-peer-deps && npx expo export -p web --clear
+    staticPublishPath: dist
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: EXPO_PUBLIC_BACKEND_URL
+        fromService:
+          type: web
+          name: classapp-server
+          property: host
