@@ -45,8 +45,6 @@ services:
     envVars:
       - key: NODE_VERSION
         value: "22"
+      # Public address of the server (fromService "host" gives only the internal name, unreachable from phones)
       - key: EXPO_PUBLIC_BACKEND_URL
-        fromService:
-          type: web
-          name: classapp-server
-          property: host
+        value: https://classapp-server.onrender.com
