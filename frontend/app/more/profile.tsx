@@ -5,6 +5,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { apiFetch, useAuth } from "@/src/api";
 import { useI18n } from "@/src/i18n";
 import { Avatar, Button, Card, Input } from "@/src/ui";
+import { NotificationsCard } from "@/src/push";
 import { radius, spacing, useTheme } from "@/src/theme";
 
 export default function Profile() {
@@ -70,6 +71,10 @@ export default function Profile() {
           <Text style={{ color: colors.muted, fontSize: 12, textAlign: "center", marginTop: spacing.xs }}>Punti gioco</Text>
         </Card>
       </View>
+
+      <Card>
+        <NotificationsCard isAdmin={user?.role === "ADMIN"} />
+      </Card>
 
       <Card>
         <Text style={{ color: colors.onSurface, fontWeight: "800", marginBottom: spacing.sm }}>{t("bio")}</Text>

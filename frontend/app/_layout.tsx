@@ -8,6 +8,9 @@ import { ErrorBoundary } from "@/src/components/error-boundary";
 import { queryClient } from "@/src/query-client";
 import { I18nProvider } from "@/src/i18n";
 import { AuthProvider } from "@/src/api";
+import { registerServiceWorker } from "@/src/push";
+
+registerServiceWorker();
 
 LogBox.ignoreAllLogs(true);
 

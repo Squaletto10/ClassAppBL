@@ -16,7 +16,7 @@ import bcrypt
 import jwt
 import requests
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, APIRouter, HTTPException, UploadFile, File, Form, status, Query
+from fastapi import BackgroundTasks, Depends, FastAPI, APIRouter, HTTPException, UploadFile, File, Form, status, Query
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import RedirectResponse, Response
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
@@ -768,7 +768,7 @@ def _check_importance(importance: Optional[str], user: dict) -> str:
 
 
 @api.post("/events")
-async def create_event(body: EventIn, user: dict = Depends(current_user)):
+async def create_event(body: EventIn, bg: BackgroundTasks, user: dict = Depends(current_user)):
     """Tutti possono aggiungere eventi; solo gli admin possono usare l'importanza 'critica'."""
     data = body.dict()
     data["importance"] = _check_importance(body.importance, user)
@@ -782,6 +782,9 @@ async def create_event(body: EventIn, user: dict = Depends(current_user)):
     }
     await db.events.insert_one(doc)
     doc.pop("_id", None)
+    if doc["importance"] == "critica":
+        when = _it_date(doc["date"]) + (f" alle {doc['time']}" if doc.get("time") else "")
+        bg.add_task(notify, user["class_id"], "critical", "🚨 Avviso importantissimo", f"{doc['title']} · {when}", "/calendar", exclude=user["id"])
     return {"event": doc}
 
 
@@ -876,7 +879,7 @@ async def list_ann(user: dict = Depends(current_user)):
 
 
 @api.post("/announcements")
-async def create_ann(body: AnnouncementIn, admin: dict = Depends(require_admin)):
+async def create_ann(body: AnnouncementIn, bg: BackgroundTasks, admin: dict = Depends(require_admin)):
     doc = {
         "id": new_id(),
         "class_id": admin["class_id"],
@@ -891,6 +894,8 @@ async def create_ann(body: AnnouncementIn, admin: dict = Depends(require_admin))
     doc["read_count"] = 0
     doc["read"] = False
     doc.pop("read_by", None)
+    title = ("❗ " if body.important else "📢 ") + body.title
+    bg.add_task(notify, admin["class_id"], "announcements", title, body.body[:160], "/more/announcements", exclude=admin["id"])
     return {"announcement": doc}
 
 
@@ -934,7 +939,7 @@ async def list_messages(user: dict = Depends(current_user), limit: int = 200):
 
 
 @api.post("/messages")
-async def post_message(body: MessageIn, user: dict = Depends(current_user)):
+async def post_message(body: MessageIn, bg: BackgroundTasks, user: dict = Depends(current_user)):
     if user.get("muted"):
         raise HTTPException(status_code=403, detail="Sei stato silenziato")
     if not body.text.strip() and not body.attachments and not body.attachment_path:
@@ -956,6 +961,8 @@ async def post_message(body: MessageIn, user: dict = Depends(current_user)):
     }
     await db.messages.insert_one(doc)
     doc.pop("_id", None)
+    preview = doc["text"][:140] or "📎 Allegato"
+    bg.add_task(notify, user["class_id"], "chat", f"💬 {doc['author_name']}", preview, "/chat", exclude=user["id"], tag="chat")
     return {"message": doc}
 
 
@@ -1035,13 +1042,15 @@ class PollIn(BaseModel):
     question: str = Field(min_length=1, max_length=200)
     options: List[str] = Field(min_length=2, max_length=8)
     multi: bool = False  # single-choice for MVP
+    # True = voto palese: everyone sees who voted what (voters are told before voting)
+    public: bool = False
 
 
 class VoteIn(BaseModel):
     option_index: int
 
 
-def _poll_public(p: dict, user_id: str) -> dict:
+def _poll_public(p: dict, user_id: str, names: Optional[dict] = None) -> dict:
     votes: dict = p.get("votes") or {}  # {option_index_str: [user_ids]}
     total = sum(len(v) for v in votes.values())
     my_choice = None
@@ -1052,11 +1061,15 @@ def _poll_public(p: dict, user_id: str) -> dict:
     results = []
     for i, opt in enumerate(p["options"]):
         n = len(votes.get(str(i), []))
-        results.append({"index": i, "text": opt, "count": n, "pct": round(100 * n / total) if total else 0})
+        item = {"index": i, "text": opt, "count": n, "pct": round(100 * n / total) if total else 0}
+        if p.get("public"):
+            item["voters"] = sorted((names or {}).get(u, "Utente eliminato") for u in votes.get(str(i), []))
+        results.append(item)
     return {
         "id": p["id"], "question": p["question"], "options": p["options"],
         "results": results, "total": total, "my_choice": my_choice,
         "closed": p.get("closed", False),
+        "public": bool(p.get("public")),
         "author_name": p.get("author_name"),
         "created_at": p.get("created_at"),
     }
@@ -1064,12 +1077,18 @@ def _poll_public(p: dict, user_id: str) -> dict:
 
 @api.get("/polls")
 async def list_polls(user: dict = Depends(current_user)):
+    names = await _class_names(user["class_id"])
     cursor = db.polls.find({"class_id": user["class_id"]}, {"_id": 0}).sort("created_at", -1)
-    return {"polls": [_poll_public(p, user["id"]) async for p in cursor]}
+    return {"polls": [_poll_public(p, user["id"], names) async for p in cursor]}
+
+
+async def _class_names(class_id: Optional[str]) -> dict:
+    cursor = db.users.find({"class_id": class_id}, {"_id": 0, "id": 1, "name": 1, "surname": 1})
+    return {u["id"]: f"{u.get('name', '')} {u.get('surname', '')}".strip() async for u in cursor}
 
 
 @api.post("/polls")
-async def create_poll(body: PollIn, admin: dict = Depends(require_admin)):
+async def create_poll(body: PollIn, bg: BackgroundTasks, admin: dict = Depends(require_admin)):
     doc = {
         "id": new_id(),
         "class_id": admin["class_id"],
@@ -1077,6 +1096,7 @@ async def create_poll(body: PollIn, admin: dict = Depends(require_admin)):
         "options": [o.strip() for o in body.options if o.strip()],
         "votes": {},
         "closed": False,
+        "public": body.public,
         "author_id": admin["id"],
         "author_name": f"{admin.get('name','')} {admin.get('surname','')}".strip(),
         "created_at": iso(now_utc()),
@@ -1084,7 +1104,8 @@ async def create_poll(body: PollIn, admin: dict = Depends(require_admin)):
     if len(doc["options"]) < 2:
         raise HTTPException(status_code=400, detail="Servono almeno 2 opzioni")
     await db.polls.insert_one(doc)
-    return {"poll": _poll_public(doc, admin["id"])}
+    bg.add_task(notify, admin["class_id"], "polls", "📊 Nuovo sondaggio", doc["question"], "/more/polls", exclude=admin["id"])
+    return {"poll": _poll_public(doc, admin["id"], await _class_names(admin["class_id"]))}
 
 
 @api.post("/polls/{pid}/vote")
@@ -1103,7 +1124,7 @@ async def vote_poll(pid: str, body: VoteIn, user: dict = Depends(current_user)):
     votes.setdefault(str(body.option_index), []).append(user["id"])
     await db.polls.update_one({"id": pid}, {"$set": {"votes": votes}})
     fresh = await db.polls.find_one({"id": pid}, {"_id": 0})
-    return {"poll": _poll_public(fresh, user["id"])}
+    return {"poll": _poll_public(fresh, user["id"], await _class_names(user["class_id"]))}
 
 
 @api.post("/polls/{pid}/close")
@@ -1183,7 +1204,7 @@ class SuggestionStatusIn(BaseModel):
 
 
 @api.post("/suggestions")
-async def create_suggestion(body: SuggestionIn, user: dict = Depends(current_user)):
+async def create_suggestion(body: SuggestionIn, bg: BackgroundTasks, user: dict = Depends(current_user)):
     """Anonima: non salviamo chi l'ha scritta, solo la classe."""
     if body.kind not in SUGGESTION_KINDS:
         raise HTTPException(status_code=400, detail="Tipo non valido")
@@ -1200,6 +1221,10 @@ async def create_suggestion(body: SuggestionIn, user: dict = Depends(current_use
         "created_at": now_utc().date().isoformat(),
     }
     await db.suggestions.insert_one(doc)
+    what = "Nuova domanda anonima" if body.kind == "domanda" else "Nuova proposta anonima"
+    urgent = " (urgente)" if body.importance == "urgente" else ""
+    # anonymous: no author in the text, and the author is not excluded (an admin writing one gets it too)
+    bg.add_task(notify, user["class_id"], "suggestions", f"🙋 {what}{urgent}", body.text.strip()[:120], "/more/suggestions", only_admins=True)
     return {"ok": True}
 
 
@@ -1340,6 +1365,267 @@ async def download_file(path: str, token: Optional[str] = Query(None), creds: Op
     return Response(content=content, media_type=ct, headers={
         "Content-Disposition": f"{disposition}; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(name)}",
     })
+
+
+# ---------------------------------------------------------------------------
+# PUSH NOTIFICATIONS (Web Push: installed app on iPhone/Android, no store needed)
+# ---------------------------------------------------------------------------
+NOTIFY_KINDS = ("critical", "polls", "announcements", "chat", "suggestions")
+NOTIFY_DEFAULTS = {"critical": True, "polls": True, "announcements": True, "chat": False, "suggestions": True}
+# Contact sent to the push services (Apple/Google). The app's address is enough: no personal email.
+VAPID_SUBJECT = os.environ.get("VAPID_SUBJECT", "https://classapp-efw9.onrender.com")
+_vapid_cache: dict = {}
+
+_IT_MONTHS = ["gen", "feb", "mar", "apr", "mag", "giu", "lug", "ago", "set", "ott", "nov", "dic"]
+
+
+def _it_date(d: str) -> str:
+    try:
+        y, m, dd = (int(x) for x in d.split("-"))
+        return f"{dd} {_IT_MONTHS[m - 1]}"
+    except Exception:
+        return d
+
+
+async def _vapid() -> dict:
+    """VAPID keys: from env if set, else generated once and kept in the database (no setup needed)."""
+    if _vapid_cache:
+        return _vapid_cache
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    pem = (os.environ.get("VAPID_PRIVATE_KEY") or "").replace("\\n", "\n").strip()
+    if not pem:
+        new_pem = ec.generate_private_key(ec.SECP256R1()).private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()).decode()
+        # $setOnInsert: if two requests race, both end up with the same stored key
+        await db.meta.update_one({"_id": "vapid"}, {"$setOnInsert": {"pem": new_pem}}, upsert=True)
+        pem = (await db.meta.find_one({"_id": "vapid"}))["pem"]
+    key = serialization.load_pem_private_key(pem.encode(), password=None)
+    raw = key.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+    import base64
+    _vapid_cache.update(pem=pem, public_key=base64.urlsafe_b64encode(raw).decode().rstrip("="))
+    return _vapid_cache
+
+
+def _send_push_sync(sub: dict, payload: str, pem: str) -> int:
+    """Sends one notification. Returns the HTTP status (410/404 = subscription expired)."""
+    from py_vapid import Vapid
+    from pywebpush import WebPushException, webpush
+    try:
+        webpush(
+            subscription_info={"endpoint": sub["endpoint"], "keys": sub["keys"]},
+            data=payload,
+            vapid_private_key=Vapid.from_pem(pem.encode()),
+            vapid_claims={"sub": VAPID_SUBJECT},
+            ttl=60 * 60 * 24,
+            timeout=15,
+        )
+        return 201
+    except WebPushException as e:
+        return getattr(e.response, "status_code", 0) or 0
+    except Exception:
+        log.exception("push failed")
+        return 0
+
+
+async def notify(class_id: Optional[str], kind: str, title: str, body: str, url: str = "/",
+                 exclude: Optional[str] = None, only_admins: bool = False, tag: Optional[str] = None) -> int:
+    """Sends a push to everyone in the class who has `kind` switched on. Returns how many were sent."""
+    if not class_id:
+        return 0
+    filt: dict = {"class_id": class_id, "disabled": {"$ne": True}}
+    if only_admins:
+        filt["role"] = "ADMIN"
+    users = [u async for u in db.users.find(filt, {"_id": 0, "id": 1, "notify": 1})]
+    wanted = [u["id"] for u in users
+              if u["id"] != exclude and {**NOTIFY_DEFAULTS, **(u.get("notify") or {})}.get(kind)]
+    if not wanted:
+        return 0
+    subs = [s async for s in db.push_subs.find({"user_id": {"$in": wanted}}, {"_id": 0})]
+    if not subs:
+        return 0
+    import json as _json
+    payload = _json.dumps({"title": title, "body": body, "url": url, "tag": tag or kind})
+    pem = (await _vapid())["pem"]
+    sent = 0
+    for sub in subs:
+        code = await run_in_threadpool(_send_push_sync, sub, payload, pem)
+        if code in (404, 410):
+            await db.push_subs.delete_one({"endpoint": sub["endpoint"]})
+        elif 200 <= code < 300:
+            sent += 1
+    return sent
+
+
+class PushKeysIn(BaseModel):
+    p256dh: str
+    auth: str
+
+
+class PushSubIn(BaseModel):
+    endpoint: str = Field(min_length=10, max_length=1000)
+    keys: PushKeysIn
+
+
+class PushUnsubIn(BaseModel):
+    endpoint: str
+
+
+class NotifyPrefsIn(BaseModel):
+    critical: Optional[bool] = None
+    polls: Optional[bool] = None
+    announcements: Optional[bool] = None
+    chat: Optional[bool] = None
+    suggestions: Optional[bool] = None
+
+
+@api.get("/push/key")
+async def push_key(_user: dict = Depends(current_user)):
+    return {"public_key": (await _vapid())["public_key"]}
+
+
+@api.post("/push/subscribe")
+async def push_subscribe(body: PushSubIn, user: dict = Depends(current_user)):
+    if not body.endpoint.startswith("https://"):
+        raise HTTPException(status_code=400, detail="Iscrizione non valida")
+    await db.push_subs.update_one(
+        {"endpoint": body.endpoint},
+        {"$set": {"endpoint": body.endpoint, "keys": body.keys.dict(), "user_id": user["id"],
+                  "class_id": user["class_id"], "updated_at": iso(now_utc())}},
+        upsert=True,
+    )
+    return {"ok": True}
+
+
+@api.post("/push/unsubscribe")
+async def push_unsubscribe(body: PushUnsubIn, user: dict = Depends(current_user)):
+    await db.push_subs.delete_one({"endpoint": body.endpoint, "user_id": user["id"]})
+    return {"ok": True}
+
+
+@api.get("/push/prefs")
+async def get_notify_prefs(user: dict = Depends(current_user)):
+    doc = await db.users.find_one({"id": user["id"]}, {"_id": 0, "notify": 1})
+    devices = await db.push_subs.count_documents({"user_id": user["id"]})
+    return {"prefs": {**NOTIFY_DEFAULTS, **((doc or {}).get("notify") or {})}, "devices": devices}
+
+
+@api.put("/push/prefs")
+async def set_notify_prefs(body: NotifyPrefsIn, user: dict = Depends(current_user)):
+    upd = {f"notify.{k}": v for k, v in body.dict().items() if v is not None}
+    if upd:
+        await db.users.update_one({"id": user["id"]}, {"$set": upd})
+    return await get_notify_prefs(user)
+
+
+@api.post("/push/test")
+async def push_test(user: dict = Depends(current_user)):
+    """Sends a test notification to your own devices."""
+    subs = [s async for s in db.push_subs.find({"user_id": user["id"]}, {"_id": 0})]
+    if not subs:
+        raise HTTPException(status_code=400, detail="Notifiche non attive su questo account")
+    import json as _json
+    payload = _json.dumps({"title": "🔔 ClassApp", "body": "Le notifiche funzionano!", "url": "/home", "tag": "test"})
+    pem = (await _vapid())["pem"]
+    sent = 0
+    for sub in subs:
+        code = await run_in_threadpool(_send_push_sync, sub, payload, pem)
+        if code in (404, 410):
+            await db.push_subs.delete_one({"endpoint": sub["endpoint"]})
+        elif 200 <= code < 300:
+            sent += 1
+    return {"sent": sent}
+
+
+# ---------------------------------------------------------------------------
+# ESTRATTORE CASUALE (solo rappresentanti)
+# ---------------------------------------------------------------------------
+_rng = secrets.SystemRandom()  # cryptographic randomness from the operating system: not predictable
+
+
+class DrawIn(BaseModel):
+    source: str = "numbers"        # numbers | names
+    mode: str = "pick"             # pick (one or more) | groups
+    min: int = 1
+    max: int = 10
+    count: int = 1                 # how many to pick
+    unique: bool = True            # numbers: no repeats
+    user_ids: Optional[List[str]] = None   # names: only these people (e.g. without absentees)
+    group_by: str = "count"        # count = how many groups | size = people/numbers per group
+    group_value: int = 2
+
+
+def _split(pool: list, by: str, value: int) -> list:
+    _rng.shuffle(pool)
+    if by == "size":
+        return [pool[i:i + value] for i in range(0, len(pool), value)]
+    groups: list = [[] for _ in range(value)]
+    for i, x in enumerate(pool):
+        groups[i % value].append(x)
+    return groups
+
+
+@api.post("/draw")
+async def draw(body: DrawIn, admin: dict = Depends(require_admin)):
+    if body.source not in ("numbers", "names") or body.mode not in ("pick", "groups") or body.group_by not in ("count", "size"):
+        raise HTTPException(status_code=400, detail="Parametri non validi")
+    if body.source == "numbers":
+        if body.min > body.max:
+            raise HTTPException(status_code=400, detail="Il minimo deve essere minore o uguale al massimo")
+        span = body.max - body.min + 1
+        if abs(body.min) > 10**9 or abs(body.max) > 10**9:
+            raise HTTPException(status_code=400, detail="Numeri troppo grandi")
+        if body.mode == "groups" and span > 1000:
+            raise HTTPException(status_code=400, detail="Per i gruppi l'intervallo può contenere al massimo 1000 numeri")
+        pool: list = list(range(body.min, body.max + 1)) if body.mode == "groups" else []
+        label = f"Numeri da {body.min} a {body.max}"
+    else:
+        filt: dict = {"class_id": admin["class_id"], "disabled": {"$ne": True}}
+        if body.user_ids is not None:
+            filt["id"] = {"$in": body.user_ids}
+        people = [u async for u in db.users.find(filt, {"_id": 0, "name": 1, "surname": 1})]
+        pool = [f"{u.get('name', '')} {u.get('surname', '')}".strip() for u in people]
+        span = len(pool)
+        if span == 0:
+            raise HTTPException(status_code=400, detail="Nessun nome da estrarre")
+        label = f"Nomi della classe ({span})"
+
+    if body.mode == "pick":
+        if body.count < 1 or body.count > 1000:
+            raise HTTPException(status_code=400, detail="Puoi estrarre da 1 a 1000 elementi")
+        unique = body.unique or body.source == "names"
+        if unique and body.count > span:
+            raise HTTPException(status_code=400, detail=f"Puoi estrarne al massimo {span} senza ripetizioni")
+        if body.source == "names":
+            items = _rng.sample(pool, body.count)
+        elif unique:
+            items = _rng.sample(range(body.min, body.max + 1), body.count)
+        else:
+            items = [_rng.randint(body.min, body.max) for _ in range(body.count)]
+        result: dict = {"items": items}
+        summary = f"{label}: estratti {body.count}" + ("" if unique else " (con ripetizioni)")
+    else:
+        v = body.group_value
+        if v < 1 or v > span:
+            raise HTTPException(status_code=400, detail=f"Valore dei gruppi non valido (da 1 a {span})")
+        result = {"groups": _split(pool, body.group_by, v)}
+        summary = f"{label}: " + (f"{v} gruppi" if body.group_by == "count" else f"gruppi da {v}")
+
+    doc = {
+        "id": new_id(), "class_id": admin["class_id"],
+        "by": f"{admin.get('name', '')} {admin.get('surname', '')}".strip(),
+        "summary": summary, "source": body.source, "mode": body.mode, **result,
+        "created_at": iso(now_utc()),
+    }
+    await db.draws.insert_one(doc)
+    doc.pop("_id", None)
+    return {"draw": doc}
+
+
+@api.get("/draws")
+async def list_draws(admin: dict = Depends(require_admin)):
+    cursor = db.draws.find({"class_id": admin["class_id"]}, {"_id": 0}).sort("created_at", -1).limit(20)
+    return {"draws": [d async for d in cursor]}
 
 
 # ---------------------------------------------------------------------------

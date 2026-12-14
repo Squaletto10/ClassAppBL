@@ -3,6 +3,7 @@ import { Modal, Pressable, RefreshControl, ScrollView, Text, View } from "react-
 import { useFocusEffect, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { apiFetch, useAuth } from "@/src/api";
+import { PushPrompt } from "@/src/push";
 import { useI18n } from "@/src/i18n";
 import { Avatar, Card, EmptyState, IconTile, SectionTitle } from "@/src/ui";
 import { radius, spacing, useTheme } from "@/src/theme";
@@ -72,6 +73,9 @@ export default function Home() {
   const PollCard = ({ p, compact }: { p: any; compact?: boolean }) => (
     <View style={{ gap: spacing.sm }}>
       <Text style={{ color: colors.onSurface, fontWeight: "900", fontSize: compact ? 16 : 20 }}>{p.question}</Text>
+      <Text style={{ color: p.public ? colors.warning : colors.muted, fontSize: 12, fontWeight: "700" }}>
+        {p.public ? "👁️ Voto palese: tutti vedono cosa voti" : "🔒 Voto anonimo"}
+      </Text>
       {p.results.map((r: any) => {
         const mine = p.my_choice === r.index;
         const voted = p.my_choice !== null;
@@ -83,6 +87,7 @@ export default function Home() {
               <Text style={{ color: colors.onSurface, fontWeight: mine ? "900" : "600" }}>{mine ? "✓ " : ""}{r.text}</Text>
               {voted && <Text style={{ color: colors.muted, fontWeight: "700" }}>{r.pct}%</Text>}
             </View>
+            {voted && r.voters?.length ? <Text style={{ color: colors.onSurfaceSecondary, fontSize: 12, paddingHorizontal: spacing.md, paddingBottom: spacing.sm }}>{r.voters.join(", ")}</Text> : null}
           </Pressable>
         );
       })}
@@ -119,6 +124,8 @@ export default function Home() {
           <Text style={{ color: colors.onSurface, fontSize: 28, fontWeight: "900" }}>Ciao, {user?.name}! 👋</Text>
           <Text style={{ color: colors.muted, marginTop: spacing.xs }}>Benvenuto nella tua classe</Text>
         </View>
+
+        <View style={{ paddingHorizontal: spacing.lg }}><PushPrompt /></View>
 
         {/* Avvisi importantissimi dei rappresentanti */}
         {critical.map((e) => (

@@ -25,7 +25,10 @@ export default function More() {
     { key: "settings", emoji: "⚙️", label: t("settings"), route: "/more/settings" },
     { key: "duck", emoji: "🦆", label: t("duckJump"), route: "/more/duckjump" },
   ];
-  if (user?.role === "ADMIN") items.push({ key: "admin", emoji: "🛠️", label: t("adminPanel"), route: "/more/admin" });
+  if (user?.role === "ADMIN") {
+    items.push({ key: "draw", emoji: "🎲", label: "Estrattore casuale", route: "/more/draw" });
+    items.push({ key: "admin", emoji: "🛠️", label: t("adminPanel"), route: "/more/admin" });
+  }
 
   return (
     <ScrollView style={{ flex: 1, backgroundColor: colors.surface }} contentContainerStyle={{ paddingTop: insets.top + spacing.md, paddingBottom: insets.bottom + spacing.xxl, padding: spacing.lg, gap: spacing.md }}>

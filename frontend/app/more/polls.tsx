@@ -9,8 +9,8 @@ import { radius, spacing, useTheme } from "@/src/theme";
 
 type Poll = {
   id: string; question: string; options: string[];
-  results: { index: number; text: string; count: number; pct: number }[];
-  total: number; my_choice: number | null; closed: boolean; author_name: string; created_at: string;
+  results: { index: number; text: string; count: number; pct: number; voters?: string[] }[];
+  total: number; my_choice: number | null; closed: boolean; public?: boolean; author_name: string; created_at: string;
 };
 
 export default function Polls() {
@@ -22,6 +22,7 @@ export default function Polls() {
   const [creating, setCreating] = useState(false);
   const [q, setQ] = useState("");
   const [opts, setOpts] = useState<string[]>(["", ""]);
+  const [isPublic, setIsPublic] = useState(true);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
@@ -37,8 +38,8 @@ export default function Polls() {
     if (!q.trim() || clean.length < 2) { setErr("Servono una domanda e almeno 2 opzioni"); return; }
     setBusy(true);
     try {
-      await apiFetch("/polls", { method: "POST", body: JSON.stringify({ question: q, options: clean }) });
-      setQ(""); setOpts(["", ""]); setCreating(false); await load();
+      await apiFetch("/polls", { method: "POST", body: JSON.stringify({ question: q, options: clean, public: isPublic }) });
+      setQ(""); setOpts(["", ""]); setIsPublic(true); setCreating(false); await load();
     } catch (e: any) { setErr(e.message); }
     finally { setBusy(false); }
   };
@@ -65,6 +66,9 @@ export default function Polls() {
               {item.closed && <Text style={{ color: colors.warning, fontWeight: "800", fontSize: 11 }}>🔒 {t("closed")}</Text>}
             </View>
             <Text style={{ color: colors.muted, fontSize: 12, marginTop: spacing.xs }}>{item.author_name}</Text>
+            <Text style={{ color: item.public ? colors.warning : colors.muted, fontSize: 12, fontWeight: "700", marginTop: 2 }}>
+              {item.public ? "👁️ Voto palese: tutti vedono chi ha votato cosa" : "🔒 Voto anonimo: nessuno vede i nomi"}
+            </Text>
 
             <View style={{ gap: spacing.sm, marginTop: spacing.md }}>
               {item.results.map((r) => {
@@ -85,6 +89,11 @@ export default function Polls() {
                       <Text style={{ color: colors.onSurface, fontWeight: selected ? "800" : "600", flex: 1 }}>{r.text}</Text>
                       <Text style={{ color: colors.muted, fontWeight: "700" }}>{r.pct}% · {r.count}</Text>
                     </View>
+                    {item.public && r.voters && r.voters.length > 0 && (
+                      <Text testID={`poll-${item.id}-voters-${r.index}`} style={{ color: colors.onSurfaceSecondary, fontSize: 12, paddingHorizontal: spacing.md, paddingBottom: spacing.sm }}>
+                        {r.voters.join(", ")}
+                      </Text>
+                    )}
                   </Pressable>
                 );
               })}
@@ -129,6 +138,18 @@ export default function Polls() {
                   <Text style={{ color: colors.brandPrimary, fontWeight: "700", padding: spacing.sm }}>{t("addOption")}</Text>
                 </Pressable>
               )}
+              <View style={{ flexDirection: "row", gap: spacing.sm }}>
+                {[{ v: true, l: "👁️ Palese" }, { v: false, l: "🔒 Anonimo" }].map((o) => (
+                  <Pressable key={o.l} testID={`poll-public-${o.v}`} onPress={() => setIsPublic(o.v)}
+                    style={{ flex: 1, padding: spacing.sm, borderRadius: radius.md, borderWidth: 2, alignItems: "center",
+                      borderColor: isPublic === o.v ? colors.brandPrimary : colors.border, backgroundColor: isPublic === o.v ? colors.brandTertiary : "transparent" }}>
+                    <Text style={{ color: colors.onSurface, fontWeight: "800" }}>{o.l}</Text>
+                  </Pressable>
+                ))}
+              </View>
+              <Text style={{ color: colors.muted, fontSize: 12 }}>
+                {isPublic ? "Tutti vedranno chi ha votato cosa (lo leggono prima di votare)." : "Nessuno vedrà i nomi, nemmeno i rappresentanti."}
+              </Text>
               {err && <Text style={{ color: colors.error }}>{err}</Text>}
               <View style={{ flexDirection: "row", gap: spacing.sm }}>
                 <View style={{ flex: 1 }}><Button label={t("cancel")} variant="secondary" onPress={() => { setCreating(false); setErr(null); }} /></View>
