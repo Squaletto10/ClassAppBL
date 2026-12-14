@@ -315,6 +315,7 @@ class ReactionIn(BaseModel):
 
 class ScoreIn(BaseModel):
     score: int
+    game: str = "duck"
 
 
 class UpdateProfileIn(BaseModel):
@@ -1006,32 +1007,39 @@ async def delete_msg(mid: str, user: dict = Depends(current_user)):
 
 
 # ---------------------------------------------------------------------------
-# DUCK JUMP scores
+# Punteggi minigiochi (game: "volo" = Aeroplanino, "bicipite" = Bicipite, "duck" = vecchio Duck Jump)
 # ---------------------------------------------------------------------------
 @api.post("/scores")
 async def submit_score(body: ScoreIn, user: dict = Depends(current_user)):
     if body.score < 0 or body.score > 100000:
         raise HTTPException(status_code=400, detail="Punteggio non valido")
-    existing = await db.scores.find_one({"user_id": user["id"], "class_id": user["class_id"]})
+    if body.game == "bicipite" and body.score > 1000:
+        raise HTTPException(status_code=400, detail="Punteggio non valido")
+    game = body.game if body.game in ("duck", "volo", "bicipite") else "duck"
+    key = {"user_id": user["id"], "class_id": user["class_id"], "game": game}
+    if game == "duck":
+        key = {"user_id": user["id"], "class_id": user["class_id"], "game": {"$in": [None, "duck"]}}
+    existing = await db.scores.find_one(key)
     best = max(body.score, existing.get("score", 0) if existing else 0)
     doc = {
         "user_id": user["id"],
         "class_id": user["class_id"],
+        "game": game,
         "name": f"{user.get('name','')} {user.get('surname','')}".strip(),
         "score": best,
         "updated_at": iso(now_utc()),
     }
-    await db.scores.update_one(
-        {"user_id": user["id"], "class_id": user["class_id"]},
-        {"$set": doc},
-        upsert=True,
-    )
+    if existing:
+        await db.scores.update_one({"_id": existing["_id"]}, {"$set": doc})
+    else:
+        await db.scores.insert_one(doc)
     return {"score": best, "personal_best": best}
 
 
 @api.get("/scores")
-async def leaderboard(user: dict = Depends(current_user)):
-    cursor = db.scores.find({"class_id": user["class_id"]}, {"_id": 0}).sort("score", -1).limit(50)
+async def leaderboard(game: str = "duck", user: dict = Depends(current_user)):
+    gq = {"$in": [None, "duck"]} if game == "duck" else game
+    cursor = db.scores.find({"class_id": user["class_id"], "game": gq}, {"_id": 0}).sort("score", -1).limit(50)
     return {"leaderboard": [s async for s in cursor]}
 
 

@@ -9,7 +9,8 @@ export default function MoreLayout() {
       <Stack.Screen name="announcements" options={{ title: `📢 ${t("announcements")}` }} />
       <Stack.Screen name="members" options={{ title: `👥 ${t("classMembers")}` }} />
       <Stack.Screen name="admin" options={{ title: "🛠️ Admin" }} />
-      <Stack.Screen name="duckjump" options={{ title: "🦆 Duck Jump" }} />
+      <Stack.Screen name="volo" options={{ title: "✈️ Aeroplanino" }} />
+      <Stack.Screen name="bicipite" options={{ title: "💪 Bicipite" }} />
     </Stack>
   );
 }
