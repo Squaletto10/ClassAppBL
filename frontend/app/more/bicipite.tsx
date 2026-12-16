@@ -42,6 +42,8 @@ export default function Bicipite() {
   const loweringRef = useRef(false); // dopo una ripetizione il braccio torna giù
   const flashRef = useRef(0);        // scritta "+2 kg"
   const timeRef = useRef(DURATION);
+  const bonusRef = useRef(0);       // kg regalati dal trucco
+  const hackRef = useRef(false);     // l'ultimo "+kg" è venuto dal trucco
   const [, setFrame] = useState(0);
   const [best, setBest] = useState(0);
   const [board, setBoard] = useState<any[]>([]);
@@ -60,15 +62,15 @@ export default function Bicipite() {
   useFocusEffect(useCallback(() => { loadBoard(); }, [loadBoard]));
 
   const reset = () => {
-    angRef.current = 0; velRef.current = 0; kgRef.current = START_KG; repsRef.current = 0;
+    angRef.current = 0; velRef.current = 0; kgRef.current = START_KG; bonusRef.current = 0; repsRef.current = 0;
     loweringRef.current = false; flashRef.current = 0; timeRef.current = DURATION;
     setNewRecord(false); setFrame((f) => f + 1);
   };
 
   const finish = useCallback(async () => {
     setPh("over");
-    const kg = kgRef.current;
-    if (repsRef.current === 0) return;
+    const kg = kgRef.current + bonusRef.current;
+    if (repsRef.current === 0 && bonusRef.current === 0) return;
     if (kg > best) setNewRecord(true);
     try {
       const r = await apiFetch("/scores", { method: "POST", body: JSON.stringify({ score: kg, game: GAME }) });
@@ -120,6 +122,7 @@ export default function Bicipite() {
           repsRef.current += 1;
           kgRef.current += KG_STEP;
           flashRef.current = 0.8;
+          hackRef.current = false;
           loweringRef.current = true;
         }
       }
@@ -132,7 +135,7 @@ export default function Bicipite() {
   }, [phase, finish]);
 
   // ---------------- disegno ----------------
-  const kg = kgRef.current;
+  const kg = kgRef.current + bonusRef.current;   // kg mostrati (con il trucco)
   const ang = angRef.current;
   const playing = phase === "playing";
   const g = Math.min((kg - START_KG) / (BIG_KG - START_KG), 1) + Math.min(Math.max(kg - BIG_KG, 0) / 150, 0.4);          // 0 → 1: crescita muscolare
@@ -288,7 +291,7 @@ export default function Bicipite() {
         {/* +2 kg */}
         {flashRef.current > 0 && (
           <Text style={{ position: "absolute", left: sx + 30, top: sy - 40 - (0.8 - flashRef.current) * 50, color: "#FBBF24", fontSize: 26, fontWeight: "900", opacity: Math.min(1, flashRef.current * 2), textShadowColor: "rgba(0,0,0,0.6)", textShadowRadius: 4 }}>
-            +{KG_STEP} kg
+            {hackRef.current ? "+250 kg 🤫" : `+${KG_STEP} kg`}
           </Text>
         )}
 
@@ -299,6 +302,20 @@ export default function Bicipite() {
           </View>
         )}
         {tired && <Text style={{ position: "absolute", left: 14, top: 54, color: "#93C5FD", fontSize: 13, fontWeight: "800" }}>Braccio stanco…</Text>}
+
+        {/* trucco segreto: tocca il timer in alto a sinistra = +250 kg 🤫 */}
+        {playing && (
+          <Pressable
+            testID="bici-secret"
+            onPressIn={() => {
+              bonusRef.current += 250;   // non pesa davvero: il braccio continua a sollevare
+              flashRef.current = 1.2;
+              hackRef.current = true;
+              setFrame((f) => f + 1);
+            }}
+            style={abs(0, 0, 110, 60)}
+          />
+        )}
 
         {phase === "ready" && (
           <View pointerEvents="none" style={[overlay, { backgroundColor: "rgba(15,23,42,0.62)" }]}>

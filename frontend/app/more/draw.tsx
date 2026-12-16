@@ -7,9 +7,20 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { apiFetch, useAuth } from "@/src/api";
 import { Button, Card, Chip, EmptyState, Input } from "@/src/ui";
 import { radius, spacing, useTheme } from "@/src/theme";
+import Wheel from "@/src/Wheel";
 
 type Draw = { id: string; by: string; summary: string; items?: (number | string)[]; groups?: (number | string)[][]; created_at: string };
 type Member = { id: string; name: string; surname: string; disabled?: boolean };
+
+// Testo dell'estrazione da mandare in chat
+function drawToText(d: { summary: string; items?: (number | string)[]; groups?: (number | string)[][] }) {
+  let t = `🎲 ${d.summary}`;
+  if (d.items?.length) {
+    t += d.items.length === 1 ? `\n👉 ${d.items[0]}` : "\n" + d.items.map((x, i) => (typeof x === "string" ? `${i + 1}. ${x}` : String(x))).join(typeof d.items[0] === "string" ? "\n" : " · ");
+  }
+  d.groups?.forEach((g, i) => { t += `\n👥 Gruppo ${i + 1}: ${g.join(", ")}`; });
+  return t.slice(0, 3900);
+}
 
 const toInt = (s: string) => (/^-?\d+$/.test(s.trim()) ? parseInt(s.trim(), 10) : NaN);
 
@@ -42,7 +53,9 @@ export default function DrawScreen() {
   const { colors } = useTheme();
   const { user } = useAuth();
   const insets = useSafeAreaInsets();
-  const [source, setSource] = useState<"numbers" | "names">("numbers");
+  const [source, setSource] = useState<"numbers" | "names" | "wheel">("numbers");
+  const [wheelWinner, setWheelWinner] = useState<string | null>(null);
+  const [wheelSent, setWheelSent] = useState(false);
   const [mode, setMode] = useState<"pick" | "groups">("pick");
   const [min, setMin] = useState("1");
   const [max, setMax] = useState("90");
@@ -56,6 +69,14 @@ export default function DrawScreen() {
   const [history, setHistory] = useState<Draw[]>([]);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [sent, setSent] = useState<Record<string, boolean>>({});
+
+  const sendToChat = async (d: Draw) => {
+    try {
+      await apiFetch("/messages", { method: "POST", body: JSON.stringify({ text: drawToText(d) }) });
+      setSent((s) => ({ ...s, [d.id]: true }));
+    } catch (e: any) { setErr(e.message); }
+  };
 
   const load = useCallback(async () => {
     const [u, d] = await Promise.all([apiFetch("/users"), apiFetch("/draws")]);
@@ -131,8 +152,8 @@ export default function DrawScreen() {
       <Stack.Screen options={{ title: "🎲 Estrattore" }} />
 
       <Card style={{ gap: spacing.md }}>
-        <Seg testPrefix="draw-source" value={source} onChange={(v) => { setSource(v); setResult(null); }} options={[{ v: "numbers", l: "🔢 Numeri" }, { v: "names", l: "👥 Nomi della classe" }]} />
-        <Seg testPrefix="draw-mode" value={mode} onChange={(v) => { setMode(v); setResult(null); }} options={[{ v: "pick", l: "Estrai" }, { v: "groups", l: "Dividi in gruppi" }]} />
+        <Seg testPrefix="draw-source" value={source} onChange={(v) => { setSource(v); setResult(null); }} options={[{ v: "numbers", l: "🔢 Numeri" }, { v: "names", l: "👥 Nomi" }, { v: "wheel", l: "🎡 Ruota" }]} />
+        {source !== "wheel" && <Seg testPrefix="draw-mode" value={mode} onChange={(v) => { setMode(v); setResult(null); }} options={[{ v: "pick", l: "Estrai" }, { v: "groups", l: "Dividi in gruppi" }]} />}
 
         {source === "numbers" && (
           <View style={{ flexDirection: "row", gap: spacing.sm }}>
@@ -141,7 +162,7 @@ export default function DrawScreen() {
           </View>
         )}
 
-        {source === "names" && (
+        {source !== "numbers" && (
           <View style={{ gap: spacing.sm }}>
             <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
               <Text style={{ color: colors.muted, fontSize: 12 }}>Partecipano: {presentIds.length}/{members.length} (togli gli assenti)</Text>
@@ -159,6 +180,29 @@ export default function DrawScreen() {
           </View>
         )}
 
+        {source === "wheel" ? (
+          <View style={{ alignItems: "center", gap: spacing.md, paddingTop: spacing.sm }}>
+            <Wheel
+              names={members.filter((m) => present[m.id]).map((m) => (members.filter((x) => x.name === m.name).length > 1 ? `${m.name} ${m.surname.charAt(0)}.` : m.name))}
+              size={Math.min(320, 300)}
+              onResult={(i) => { const list = members.filter((m) => present[m.id]); setWheelWinner(`${list[i].name} ${list[i].surname}`); setWheelSent(false); }}
+            />
+            <Text style={{ color: colors.muted, fontSize: 12 }}>Tocca la ruota per farla girare</Text>
+            {wheelWinner && (
+              <View style={{ alignSelf: "stretch", gap: spacing.sm, padding: spacing.md, borderRadius: radius.md, borderWidth: 2, borderColor: colors.brandPrimary, alignItems: "center" }}>
+                <Text style={{ color: colors.muted }}>🎡 È uscito…</Text>
+                <Text testID="wheel-winner" style={{ color: colors.onSurface, fontSize: 26, fontWeight: "900" }}>{wheelWinner}</Text>
+                <Button label={wheelSent ? "✅ Inviato in chat" : "💬 Invia in chat"} variant="secondary" disabled={wheelSent} style={{ alignSelf: "stretch" }}
+                  onPress={async () => {
+                    try { await apiFetch("/messages", { method: "POST", body: JSON.stringify({ text: `🎡 Ruota dei nomi: è uscito ${wheelWinner}!` }) }); setWheelSent(true); }
+                    catch (e: any) { setErr(e.message); }
+                  }} />
+              </View>
+            )}
+            {err && <Text style={{ color: colors.error }}>{err}</Text>}
+          </View>
+        ) : (
+          <>
         {mode === "pick" ? (
           <View style={{ gap: spacing.sm }}>
             <View style={{ flexDirection: "row", gap: spacing.sm, alignItems: "flex-end" }}>
@@ -179,12 +223,15 @@ export default function DrawScreen() {
 
         {err && <Text style={{ color: colors.error }}>{err}</Text>}
         <Button testID="draw-run" label={busy ? "Estrazione…" : "🎲 Estrai"} onPress={run} loading={busy} />
+          </>
+        )}
       </Card>
 
       {result && (
         <Card testID="draw-result" style={{ gap: spacing.sm, borderWidth: 2, borderColor: colors.brandPrimary }}>
           <Text style={{ color: colors.muted, fontSize: 12 }}>{result.summary}</Text>
           <ResultView d={result} big />
+          <Button testID="draw-send" label={sent[result.id] ? "✅ Inviata in chat" : "💬 Invia in chat"} variant="secondary" disabled={sent[result.id]} onPress={() => sendToChat(result)} />
         </Card>
       )}
 
@@ -197,6 +244,9 @@ export default function DrawScreen() {
             {new Date(d.created_at).toLocaleString("it-IT", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })} · {d.by}
           </Text>
           <ResultView d={d} />
+          <Pressable onPress={() => sendToChat(d)} disabled={sent[d.id]} style={{ alignSelf: "flex-end", paddingTop: 4 }}>
+            <Text style={{ color: sent[d.id] ? colors.muted : colors.brandPrimary, fontWeight: "800", fontSize: 13 }}>{sent[d.id] ? "✅ Inviata" : "💬 Invia in chat"}</Text>
+          </Pressable>
         </Card>
       ))}
     </ScrollView>

@@ -1013,9 +1013,7 @@ async def delete_msg(mid: str, user: dict = Depends(current_user)):
 async def submit_score(body: ScoreIn, user: dict = Depends(current_user)):
     if body.score < 0 or body.score > 100000:
         raise HTTPException(status_code=400, detail="Punteggio non valido")
-    if body.game == "bicipite" and body.score > 1000:
-        raise HTTPException(status_code=400, detail="Punteggio non valido")
-    game = body.game if body.game in ("duck", "volo", "bicipite") else "duck"
+    game = body.game if body.game in ("duck", "volo", "bicipite", "quiz") else "duck"
     key = {"user_id": user["id"], "class_id": user["class_id"], "game": game}
     if game == "duck":
         key = {"user_id": user["id"], "class_id": user["class_id"], "game": {"$in": [None, "duck"]}}
@@ -1041,6 +1039,130 @@ async def leaderboard(game: str = "duck", user: dict = Depends(current_user)):
     gq = {"$in": [None, "duck"]} if game == "duck" else game
     cursor = db.scores.find({"class_id": user["class_id"], "game": gq}, {"_id": 0}).sort("score", -1).limit(50)
     return {"leaderboard": [s async for s in cursor]}
+
+
+# ---------------------------------------------------------------------------
+# PREMI DELLA CLASSE (votazioni anonime tra i compagni iscritti)
+# ---------------------------------------------------------------------------
+DEFAULT_AWARDS = [
+    ("👑", "Il TOP del TOP della classe"),
+    ("😂", "Il più simpatico"),
+    ("⚡", "Il più fulminante (battuta sempre pronta)"),
+    ("😎", "Il più elegante e alla moda"),
+    ("⚽", "Il più sportivo"),
+    ("💪", "Il più grosso muscolarmente"),
+    ("📱", "Il re / la regina delle storie su Instagram"),
+    ("😴", "Il più dormiglione"),
+    ("🏃", "Sempre all'ultimo secondo (ma ce la fa)"),
+    ("🍕", "Ha sempre la merenda e la condivide"),
+    ("🎨", "Il più artista"),
+    ("🕵️", "Il detective: sa tutto prima degli altri"),
+    ("🗣️", "Il più chiacchierone con i prof"),
+    ("🪄", "Il mago delle giustificazioni"),
+    ("🧘", "Il più calmo"),
+    ("🌟", "Sarà famoso tra 10 anni"),
+    ("🏛️", "Il sindaco di Casaletto Spartano"),
+]
+
+
+class AwardIn(BaseModel):
+    title: str = Field(min_length=3, max_length=80)
+    emoji: str = Field(default="🏆", max_length=8)
+
+
+class AwardVoteIn(BaseModel):
+    candidate_id: str
+
+
+async def _ensure_awards(class_id: str):
+    # crea i premi di partenza una sola volta per classe
+    res = await db.meta.update_one(
+        {"_id": f"awards_seeded_{class_id}"}, {"$setOnInsert": {"at": iso(now_utc())}}, upsert=True
+    )
+    if res.upserted_id is not None:
+        for i, (emoji, title) in enumerate(DEFAULT_AWARDS):
+            await db.awards.insert_one({
+                "id": new_id(), "class_id": class_id, "emoji": emoji, "title": title,
+                "order": i, "created_at": iso(now_utc()),
+            })
+
+
+@api.get("/awards")
+async def list_awards(user: dict = Depends(current_user)):
+    cid = user["class_id"]
+    await _ensure_awards(cid)
+    members = [
+        {"id": u["id"], "name": f"{u.get('name','')} {u.get('surname','')}".strip()}
+        async for u in db.users.find({"class_id": cid}, {"_id": 0, "id": 1, "name": 1, "surname": 1})
+    ]
+    members.sort(key=lambda m: m["name"].lower())
+    names = {m["id"]: m["name"] for m in members}
+    awards = [a async for a in db.awards.find({"class_id": cid}, {"_id": 0}).sort("order", 1)]
+    votes = [v async for v in db.award_votes.find({"class_id": cid}, {"_id": 0})]
+    out = []
+    for a in awards:
+        counts: dict = {}
+        mine = None
+        total = 0
+        for v in votes:
+            if v["award_id"] != a["id"] or v["candidate_id"] not in names:
+                continue
+            counts[v["candidate_id"]] = counts.get(v["candidate_id"], 0) + 1
+            total += 1
+            if v["voter_id"] == user["id"]:
+                mine = v["candidate_id"]
+        results = sorted(
+            [{"id": k, "name": names[k], "votes": n} for k, n in counts.items()],
+            key=lambda r: (-r["votes"], r["name"].lower()),
+        )
+        out.append({**a, "results": results, "total": total, "my_vote": mine})
+    return {"awards": out, "members": members}
+
+
+@api.post("/awards/{award_id}/vote")
+async def vote_award(award_id: str, body: AwardVoteIn, user: dict = Depends(current_user)):
+    cid = user["class_id"]
+    if not await db.awards.find_one({"id": award_id, "class_id": cid}):
+        raise HTTPException(status_code=404, detail="Premio non trovato")
+    if body.candidate_id == user["id"]:
+        raise HTTPException(status_code=400, detail="Non puoi votare te stesso 😉")
+    if not await db.users.find_one({"id": body.candidate_id, "class_id": cid}):
+        raise HTTPException(status_code=400, detail="Compagno non trovato")
+    await db.award_votes.update_one(
+        {"class_id": cid, "award_id": award_id, "voter_id": user["id"]},
+        {"$set": {"candidate_id": body.candidate_id, "updated_at": iso(now_utc())}},
+        upsert=True,
+    )
+    return {"ok": True}
+
+
+@api.delete("/awards/{award_id}/vote")
+async def unvote_award(award_id: str, user: dict = Depends(current_user)):
+    await db.award_votes.delete_one({"class_id": user["class_id"], "award_id": award_id, "voter_id": user["id"]})
+    return {"ok": True}
+
+
+@api.post("/awards")
+async def add_award(body: AwardIn, user: dict = Depends(require_admin)):
+    cid = user["class_id"]
+    await _ensure_awards(cid)
+    if await db.awards.count_documents({"class_id": cid}) >= 60:
+        raise HTTPException(status_code=400, detail="Troppi premi (massimo 60)")
+    last = await db.awards.find_one({"class_id": cid}, sort=[("order", -1)])
+    doc = {
+        "id": new_id(), "class_id": cid, "emoji": (body.emoji or "🏆").strip() or "🏆",
+        "title": body.title.strip(), "order": (last["order"] + 1) if last else 0, "created_at": iso(now_utc()),
+    }
+    await db.awards.insert_one(doc)
+    doc.pop("_id", None)
+    return {"award": doc}
+
+
+@api.delete("/awards/{award_id}")
+async def delete_award(award_id: str, user: dict = Depends(require_admin)):
+    await db.awards.delete_one({"id": award_id, "class_id": user["class_id"]})
+    await db.award_votes.delete_many({"award_id": award_id, "class_id": user["class_id"]})
+    return {"ok": True}
 
 
 # ---------------------------------------------------------------------------

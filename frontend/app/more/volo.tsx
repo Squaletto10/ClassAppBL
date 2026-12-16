@@ -17,12 +17,13 @@ const GRAVITY = 1500;        // px/s²
 const FLAP = -430;           // px/s
 const MAX_FALL = 620;
 const COL_W = 54;
-const GAP = 150;
+const GAP = 160;           // varco iniziale tra le matite
+const MIN_GAP = 96;        // varco più stretto possibile
 const SPACING = 210;         // distanza tra le colonne
 const START_SPEED = 150;     // px/s
-const MAX_SPEED = 230;
+const MAX_SPEED = 330;
 
-type Col = { x: number; gapY: number; passed: boolean; id: number };
+type Col = { x: number; gapY: number; gap: number; passed: boolean; id: number };
 type Phase = "ready" | "playing" | "over";
 
 export default function Aeroplanino() {
@@ -56,13 +57,18 @@ export default function Aeroplanino() {
   }, [user?.id]);
   useFocusEffect(useCallback(() => { loadBoard(); }, [loadBoard]));
 
-  const randomGap = () => 70 + Math.random() * (PLAY_H - GAP - 140);
+  // più punti fai, più il varco si stringe
+  const gapFor = (score: number) => Math.max(MIN_GAP, GAP - score * 3);
+  const newCol = (x: number): Col => {
+    const gap = gapFor(scoreRef.current);
+    return { x, gap, gapY: 60 + Math.random() * (PLAY_H - gap - 120), passed: false, id: idRef.current++ };
+  };
 
   const reset = () => {
     yRef.current = PLAY_H / 2; vyRef.current = 0; scoreRef.current = 0;
     colsRef.current = [];
     for (let i = 0; i < 3; i++) {
-      colsRef.current.push({ x: W + 60 + i * SPACING, gapY: randomGap(), passed: false, id: idRef.current++ });
+      colsRef.current.push(newCol(W + 60 + i * SPACING));
     }
     setNewRecord(false);
   };
@@ -106,7 +112,7 @@ export default function Aeroplanino() {
       if (!last) last = ts;
       const dt = Math.min((ts - last) / 1000, 0.04);
       last = ts;
-      const speed = Math.min(START_SPEED + scoreRef.current * 3, MAX_SPEED);
+      const speed = Math.min(START_SPEED + scoreRef.current * 6, MAX_SPEED); // sempre più veloce
 
       vyRef.current = Math.min(vyRef.current + GRAVITY * dt, MAX_FALL);
       yRef.current += vyRef.current * dt;
@@ -120,7 +126,7 @@ export default function Aeroplanino() {
       if (first && first.x < -COL_W) {
         colsRef.current.shift();
         const lastCol = colsRef.current[colsRef.current.length - 1];
-        colsRef.current.push({ x: lastCol.x + SPACING, gapY: randomGap(), passed: false, id: idRef.current++ });
+        colsRef.current.push(newCol(lastCol.x + SPACING));
       }
 
       // collisioni
@@ -128,7 +134,7 @@ export default function Aeroplanino() {
       for (const c of colsRef.current) {
         const nx = Math.max(c.x, Math.min(PLANE_X, c.x + COL_W));
         if (Math.abs(nx - PLANE_X) < PLANE_R) {
-          if (yRef.current - PLANE_R * 0.8 < c.gapY || yRef.current + PLANE_R * 0.8 > c.gapY + GAP) hit = true;
+          if (yRef.current - PLANE_R * 0.8 < c.gapY || yRef.current + PLANE_R * 0.8 > c.gapY + c.gap) hit = true;
         }
       }
       setFrame((f) => f + 1);
@@ -166,7 +172,7 @@ export default function Aeroplanino() {
         {colsRef.current.map((c) => (
           <React.Fragment key={c.id}>
             <Pencil x={c.x} top={0} height={c.gapY} tipDown />
-            <Pencil x={c.x} top={c.gapY + GAP} height={PLAY_H - c.gapY - GAP} />
+            <Pencil x={c.x} top={c.gapY + c.gap} height={PLAY_H - c.gapY - c.gap} />
           </React.Fragment>
         ))}
 

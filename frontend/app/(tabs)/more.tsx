@@ -23,6 +23,9 @@ export default function More() {
     { key: "suggestions", emoji: "🕵️", label: user?.role === "ADMIN" ? "Domande e proposte anonime" : "Domanda o proposta anonima", route: "/more/suggestions" },
     { key: "profile", emoji: "👤", label: t("profile"), route: "/more/profile" },
     { key: "settings", emoji: "⚙️", label: t("settings"), route: "/more/settings" },
+    { key: "premi", emoji: "🏆", label: "Premi della classe", route: "/more/premi" },
+    { key: "quiz", emoji: "🧠", label: "Quiz", route: "/more/quiz" },
+    { key: "obbligo", emoji: "🔥", label: "Obbligo o Verità", route: "/more/obbligo" },
     { key: "volo", emoji: "✈️", label: "Aeroplanino", route: "/more/volo" },
     { key: "bicipite", emoji: "💪", label: "Allena il bicipite", route: "/more/bicipite" },
   ];
