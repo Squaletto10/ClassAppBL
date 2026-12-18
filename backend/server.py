@@ -1023,7 +1023,7 @@ async def delete_msg(mid: str, user: dict = Depends(current_user)):
 async def submit_score(body: ScoreIn, user: dict = Depends(current_user)):
     if body.score < 0 or body.score > 100000:
         raise HTTPException(status_code=400, detail="Punteggio non valido")
-    game = body.game if body.game in ("duck", "volo", "bicipite", "quiz") else "duck"
+    game = body.game if body.game in ("duck", "volo", "bicipite", "quiz", "corsa") else "duck"
     key = {"user_id": user["id"], "class_id": user["class_id"], "game": game}
     if game == "duck":
         key = {"user_id": user["id"], "class_id": user["class_id"], "game": {"$in": [None, "duck"]}}
