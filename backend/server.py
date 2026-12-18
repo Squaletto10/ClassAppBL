@@ -641,7 +641,17 @@ async def admin_update_user(user_id: str, body: UserAdminIn, admin: dict = Depen
 async def admin_delete_user(user_id: str, admin: dict = Depends(require_admin)):
     if user_id == admin["id"]:
         raise HTTPException(status_code=400, detail="Non puoi eliminarti")
-    r = await db.users.delete_one({"id": user_id, "class_id": admin["class_id"]})
+    cid = admin["class_id"]
+    target = await db.users.find_one({"id": user_id, "class_id": cid})
+    if not target:
+        raise HTTPException(status_code=404, detail="Utente non trovato")
+    if target.get("role") == "ADMIN":
+        raise HTTPException(status_code=403, detail="Non puoi rimuovere un altro rappresentante")
+    r = await db.users.delete_one({"id": user_id, "class_id": cid, "role": {"$ne": "ADMIN"}})
+    # via anche notifiche, punteggi e voti dei premi; messaggi e materiali restano alla classe
+    await db.push_subs.delete_many({"user_id": user_id})
+    await db.scores.delete_many({"user_id": user_id, "class_id": cid})
+    await db.award_votes.delete_many({"class_id": cid, "$or": [{"voter_id": user_id}, {"candidate_id": user_id}]})
     await _log_admin(admin["id"], "user.deleted", {"target": user_id})
     return {"deleted": r.deleted_count}
 

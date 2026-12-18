@@ -451,3 +451,44 @@ def test_draw_names_and_randomness(client):
     # it really changes: 30 draws of 1..1000 are not all identical
     seen = {d(min=1, max=1000).json()["draw"]["items"][0] for _ in range(30)}
     assert len(seen) > 20
+
+
+# --------------------------------------------------------------------------- rimozione persone
+def test_admin_removes_member(client):
+    admin_tok, invite = setup_class(client)
+    a = reg(client, "stud_a", invite, name="Anna").json()
+    b = reg(client, "stud_b", invite, name="Bruno").json()
+    r2 = reg(client, "rappr2", "RAPPR-TEST").json()
+    ta, tb = a["access_token"], b["access_token"]
+    aid, bid = a["user"]["id"], b["user"]["id"]
+    award = client.get("/api/awards", headers=h(admin_tok)).json()["awards"][0]["id"]
+    for tok, cand in ((ta, bid), (tb, aid)):
+        assert client.post(f"/api/awards/{award}/vote", json={"candidate_id": cand}, headers=h(tok)).status_code == 200
+        assert client.post("/api/scores", json={"score": 5, "game": "volo"}, headers=h(tok)).status_code == 200
+    client.post("/api/push/subscribe", json=_fake_sub(7), headers=h(ta))
+    client.post("/api/messages", json={"text": "ciao da Anna"}, headers=h(ta))
+    poll = client.post("/api/polls", json={"question": "Gita?", "options": ["Roma", "Napoli"], "public": True}, headers=h(admin_tok)).json()["poll"]
+    client.post(f"/api/polls/{poll['id']}/vote", json={"option_index": 0}, headers=h(ta))
+
+    # uno studente non può, e i rappresentanti non si tolgono tra loro né da soli
+    me = client.get("/api/auth/me", headers=h(admin_tok)).json()["user"]["id"]
+    assert client.delete(f"/api/users/{aid}", headers=h(tb)).status_code == 403
+    assert client.delete(f"/api/users/{r2['user']['id']}", headers=h(admin_tok)).status_code == 403
+    assert client.delete(f"/api/users/{me}", headers=h(admin_tok)).status_code == 400
+    assert client.delete("/api/users/nessuno", headers=h(admin_tok)).status_code == 404
+
+    assert client.delete(f"/api/users/{aid}", headers=h(admin_tok)).json()["deleted"] == 1
+    # fuori subito, e non rientra
+    assert client.get("/api/auth/me", headers=h(ta)).status_code == 401
+    assert client.post("/api/auth/login", json={"username": "stud_a", "password": "password1"}).status_code == 401
+    assert aid not in [u["id"] for u in client.get("/api/users", headers=h(tb)).json()["users"]]
+    d = client.get("/api/awards", headers=h(tb)).json()
+    assert d["awards"][0]["total"] == 0 and aid not in [m["id"] for m in d["members"]]
+    assert [s["user_id"] for s in client.get("/api/scores?game=volo", headers=h(tb)).json()["leaderboard"]] == [bid]
+    # chat e sondaggi continuano a funzionare
+    assert "ciao da Anna" in client.get("/api/messages", headers=h(tb)).text
+    assert client.get("/api/polls", headers=h(tb)).status_code == 200
+    # col codice nuovo, quello vecchio non vale più
+    new = client.post("/api/class/invite/regenerate", headers=h(admin_tok)).json()["invite_code"]
+    assert reg(client, "stud_a", invite).status_code == 400
+    assert reg(client, "stud_a", new).status_code == 200
